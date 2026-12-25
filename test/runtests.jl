@@ -4,11 +4,16 @@ using Lux
 using Enzyme
 using LinearAlgebra
 using Random
+using ChainRulesCore: rrule
 
 # Dense O(N^2) attention baseline from the benchmark, also used as a reference here
 include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
 
-@testset "PrimeAttention.jl" begin
+# Test group, from the GROUP environment variable: CPU (default), GPU (NVIDIA, `test/cuda`) or All
+const GROUP = get(ENV, "GROUP", "CPU")
+GROUP in ("CPU", "GPU", "All") || error("Unknown GROUP = \"$GROUP\"; use CPU (default), GPU or All")
+
+GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
     rng = Random.default_rng()
     Random.seed!(rng, 0)
 
@@ -112,6 +117,22 @@ include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
         end
     end
 
+    @testset "KernelAbstractions Kernels" begin
+        # The kernels used on GPUs, run here on the CPU backend, against `sparse_index_kernel!`.
+        # Heads of size 4 use the forward kernel with registers, heads of size 40 the other one
+        n = 10
+        for factory in [PrimeSelfAttention, SquareSelfAttention, MianChowlaSelfAttention]
+            S = factory(4; seq_len_max = n).indices_list
+            @testset "$factory, G = $G, W = $W, heads = $heads, d_head = $d_head" for (G, W) in [(0, 0), (2, 3), (3, 7), (12, 2)],
+                    heads in (1, 2),
+                    d_head in (4, 40)
+                qkv = randn(rng, 3 * heads * d_head, n, 2)
+                y, _ = PrimeAttention.sparse_attention_ka(qkv, heads, S, W, G)
+                @test y ≈ PrimeAttention.sparse_attention_cpu(qkv, heads, S, W, G)
+            end
+        end
+    end
+
     @testset "Multi-Head" begin
         @test_throws ArgumentError PrimeSelfAttention(dims; heads = 3)
         @test_throws ArgumentError SquareSelfAttention(dims; heads = 0)
@@ -190,6 +211,36 @@ include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
         end
     end
 
+    @testset "Gradient Rule" begin
+        # The `rrule` (used by Zygote, and on GPUs) against finite differences
+        n = 10
+        for factory in [PrimeSelfAttention, SquareSelfAttention, MianChowlaSelfAttention]
+            S = factory(4; seq_len_max = n).indices_list
+            @testset "$factory, G = $G, W = $W, heads = $heads, d_head = $d_head" for (G, W) in [(0, 0), (2, 3), (3, 7), (12, 2)],
+                    heads in (1, 2),
+                    d_head in (4, 40)
+                qkv = randn(rng, 3 * heads * d_head, n, 2)
+                dy = randn(rng, heads * d_head, n, 2)
+                _, pullback = rrule(PrimeAttention.sparse_attention, qkv, heads, S, W, G)
+                loss = () -> sum(dy .* PrimeAttention.sparse_attention_cpu(qkv, heads, S, W, G))
+                @test pullback(dy)[2] ≈ finite_diff(loss, qkv) rtol = 1.0e-5
+            end
+        end
+
+        @testset "Long Sequence" begin
+            # Many sparse indices, and many queries contributing to the global tokens' gradients
+            heads, n = 2, 600
+            S = PrimeSelfAttention(8; seq_len_max = n).indices_list
+            qkv = randn(rng, 3 * 8, n, 2)
+            dy = randn(rng, 8, n, 2)
+            _, pullback = rrule(PrimeAttention.sparse_attention, qkv, heads, S, 3, 3)
+            loss(qkv, dy) = sum(dy .* PrimeAttention.sparse_attention_cpu(qkv, heads, S, 3, 3))
+            dqkv = zero(qkv)
+            Enzyme.autodiff(Enzyme.Reverse, loss, Active, Duplicated(qkv, dqkv), Const(dy))
+            @test pullback(dy)[2] ≈ dqkv
+        end
+    end
+
     @testset "Index Check" begin
         # Verify indices are actually different
         p_indices = PrimeSelfAttention(dims; seq_len_max = 50).indices_list
@@ -202,5 +253,18 @@ include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
 
         m_indices = MianChowlaSelfAttention(dims; seq_len_max = 50).indices_list
         @test m_indices == [1, 2, 4, 8, 13, 21, 31, 45]
+    end
+end
+
+if GROUP in ("GPU", "All")
+    # The GPU tests need CUDA, so they have their own environment, `test/cuda`. Run them in a new
+    # process with Julia's default load path, instead of the one `Pkg.test` sets for this process.
+    cuda_env = joinpath(@__DIR__, "cuda")
+    withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+        julia = `$(Base.julia_cmd()) --project=$cuda_env`
+        run(`$julia -e "using Pkg; Pkg.instantiate()"`)
+        @testset "GPU (test/cuda)" begin
+            @test success(run(ignorestatus(`$julia $(joinpath(cuda_env, "runtests.jl"))`)))
+        end
     end
 end

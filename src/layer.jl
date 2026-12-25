@@ -38,35 +38,11 @@ end
 
 # Generic Forward Pass
 function (m::SparseIndexAttention)(x::AbstractArray{T, 3}, ps, st) where {T}
-    dims_in, seq_len, batch_size = size(x)
-
     # Pass x through Wi using its specific parameters and state
     qkv, st_Wi = m.Wi(x, ps.Wi, st.Wi)
-    dims_qkv = size(qkv, 1)
-    chunk = div(dims_qkv, 3)
-    d_head = div(chunk, m.heads)
 
-    # Pre-allocate for type stability
-    out_concat = similar(qkv, chunk, seq_len, batch_size)
-
-    # Each head attends independently within its own rows of q, k and v
-    for b in 1:batch_size, h in 1:m.heads
-        rows = ((h - 1) * d_head + 1):(h * d_head)
-        q_slice = view(qkv, rows, :, b)
-        k_slice = view(qkv, rows .+ chunk, :, b)
-        v_slice = view(qkv, rows .+ 2 * chunk, :, b)
-        y_slice = view(out_concat, rows, :, b) # View into the pre-allocated output
-
-        sparse_index_kernel!(
-            y_slice,
-            q_slice,
-            k_slice,
-            v_slice,
-            m.indices_list,
-            m.window,
-            m.global_tokens,
-        )
-    end
+    # Attention over each head (see `sparse_attention` for CPU and GPU arrays)
+    out_concat = sparse_attention(qkv, m.heads, m.indices_list, m.window, m.global_tokens)
 
     # Pass through Wo and capture updated state
     out, st_Wo = m.Wo(out_concat, ps.Wo, st.Wo)
