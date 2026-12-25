@@ -4,22 +4,28 @@ version = "0.3.2"
 authors = ["Jihyung Kim <lovelow0129@gmail.com>"]
 
 [deps]
+ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Lux = "b2108857-7c20-44ae-9111-449ecde12c47"
 Primes = "27ebfcd6-29c5-5fa9-bf4b-fb8fc14df3ae"
 
 [compat]
+ChainRulesCore = "1"
 Enzyme = "0.13.129"
+KernelAbstractions = "0.10"
 LinearAlgebra = "1"
 Lux = "1.31.3"
+NNlib = "0.9"
 Primes = "0.5.7"
 Random = "1.11.0"
 julia = "1.11.0"
 
 [extras]
 Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
-LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+NNlib = "872c559c-99b0-510c-b3b7-b6c96a88d5cd"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Enzyme", "LinearAlgebra", "Random", "Test"]
+test = ["Enzyme", "NNlib", "Random", "Test"]
