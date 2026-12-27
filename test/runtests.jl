@@ -9,9 +9,8 @@ using ChainRulesCore: rrule
 # Dense O(N^2) attention baseline from the benchmark, also used as a reference here
 include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
 
-# Test group, from the GROUP environment variable: CPU (default), GPU (NVIDIA, `test/cuda`) or All
 const GROUP = get(ENV, "GROUP", "CPU")
-GROUP in ("CPU", "GPU", "All") || error("Unknown GROUP = \"$GROUP\"; use CPU (default), GPU or All")
+GROUP in ("CPU", "GPU", "All") || error("GROUP must be CPU, GPU or All, not $GROUP")
 
 GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
     rng = Random.default_rng()
@@ -118,8 +117,7 @@ GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
     end
 
     @testset "KernelAbstractions Kernels" begin
-        # The kernels used on GPUs, run here on the CPU backend, against `sparse_index_kernel!`.
-        # Heads of size 4 use the forward kernel with registers, heads of size 40 the other one
+        # On the CPU backend; heads of size 40 are larger than `MAX_REGISTER_HEAD`
         n = 10
         for factory in [PrimeSelfAttention, SquareSelfAttention, MianChowlaSelfAttention]
             S = factory(4; seq_len_max = n).indices_list
@@ -127,9 +125,21 @@ GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
                     heads in (1, 2),
                     d_head in (4, 40)
                 qkv = randn(rng, 3 * heads * d_head, n, 2)
-                y, _ = PrimeAttention.sparse_attention_ka(qkv, heads, S, W, G)
-                @test y ≈ PrimeAttention.sparse_attention_cpu(qkv, heads, S, W, G)
+                dy = randn(rng, heads * d_head, n, 2)
+                attention = qkv -> PrimeAttention.sparse_attention_cpu(qkv, heads, S, W, G)
+                y, pullback = rrule(PrimeAttention.sparse_attention, qkv, heads, S, W, G)
+                @test y ≈ attention(qkv)
+                @test pullback(dy)[2] ≈ finite_diff(() -> sum(dy .* attention(qkv)), qkv) rtol = 1.0e-5
             end
+        end
+
+        @testset "Long Sequence" begin
+            S = PrimeSelfAttention(8; seq_len_max = 600).indices_list
+            qkv = randn(rng, 24, 600, 2)
+            dy = randn(rng, 8, 600, 2)
+            _, pullback = rrule(PrimeAttention.sparse_attention, qkv, 2, S, 3, 3)
+            loss = qkv -> sum(dy .* PrimeAttention.sparse_attention_cpu(qkv, 2, S, 3, 3))
+            @test pullback(dy)[2] ≈ Enzyme.gradient(Enzyme.Reverse, loss, qkv)[1]
         end
     end
 
@@ -211,36 +221,6 @@ GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
         end
     end
 
-    @testset "Gradient Rule" begin
-        # The `rrule` (used by Zygote, and on GPUs) against finite differences
-        n = 10
-        for factory in [PrimeSelfAttention, SquareSelfAttention, MianChowlaSelfAttention]
-            S = factory(4; seq_len_max = n).indices_list
-            @testset "$factory, G = $G, W = $W, heads = $heads, d_head = $d_head" for (G, W) in [(0, 0), (2, 3), (3, 7), (12, 2)],
-                    heads in (1, 2),
-                    d_head in (4, 40)
-                qkv = randn(rng, 3 * heads * d_head, n, 2)
-                dy = randn(rng, heads * d_head, n, 2)
-                _, pullback = rrule(PrimeAttention.sparse_attention, qkv, heads, S, W, G)
-                loss = () -> sum(dy .* PrimeAttention.sparse_attention_cpu(qkv, heads, S, W, G))
-                @test pullback(dy)[2] ≈ finite_diff(loss, qkv) rtol = 1.0e-5
-            end
-        end
-
-        @testset "Long Sequence" begin
-            # Many sparse indices, and many queries contributing to the global tokens' gradients
-            heads, n = 2, 600
-            S = PrimeSelfAttention(8; seq_len_max = n).indices_list
-            qkv = randn(rng, 3 * 8, n, 2)
-            dy = randn(rng, 8, n, 2)
-            _, pullback = rrule(PrimeAttention.sparse_attention, qkv, heads, S, 3, 3)
-            loss(qkv, dy) = sum(dy .* PrimeAttention.sparse_attention_cpu(qkv, heads, S, 3, 3))
-            dqkv = zero(qkv)
-            Enzyme.autodiff(Enzyme.Reverse, loss, Active, Duplicated(qkv, dqkv), Const(dy))
-            @test pullback(dy)[2] ≈ dqkv
-        end
-    end
-
     @testset "Index Check" begin
         # Verify indices are actually different
         p_indices = PrimeSelfAttention(dims; seq_len_max = 50).indices_list
@@ -257,14 +237,12 @@ GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
 end
 
 if GROUP in ("GPU", "All")
-    # The GPU tests need CUDA, so they have their own environment, `test/cuda`. Run them in a new
-    # process with Julia's default load path, instead of the one `Pkg.test` sets for this process.
-    cuda_env = joinpath(@__DIR__, "cuda")
-    withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
-        julia = `$(Base.julia_cmd()) --project=$cuda_env`
+    # `test/cuda` has its own environment, so clear the load path that `Pkg.test` sets
+    withenv("JULIA_LOAD_PATH" => nothing) do
+        julia = `$(Base.julia_cmd()) --project=$(joinpath(@__DIR__, "cuda"))`
         run(`$julia -e "using Pkg; Pkg.instantiate()"`)
-        @testset "GPU (test/cuda)" begin
-            @test success(run(ignorestatus(`$julia $(joinpath(cuda_env, "runtests.jl"))`)))
+        @testset "GPU" begin
+            @test success(run(ignorestatus(`$julia $(joinpath(@__DIR__, "cuda", "runtests.jl"))`)))
         end
     end
 end

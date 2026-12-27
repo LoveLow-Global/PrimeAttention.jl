@@ -11,3 +11,14 @@ cuDNN = "02a925ec-e4fe-4b08-9a7e-0d78e3d38ccd"
 
 [sources]
 PrimeAttention = {path = "../.."}
+
+[compat]
+CUDA = "6.6.0"
+Enzyme = "0.13.228"
+Lux = "1.33.0"
+Optimisers = "0.4.14"
+Random = "1.11.0"
+Test = "1.11.0"
+Zygote = "0.7.23"
+cuDNN = "6.6.0"
+julia = "1.11.0"

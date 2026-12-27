@@ -1,6 +1,6 @@
 name = "PrimeAttention"
 uuid = "8947be7e-a623-4b33-ad81-c67fb9ad3345"
-version = "0.3.2"
+version = "0.4.0"
 authors = ["Jihyung Kim <lovelow0129@gmail.com>"]
 
 [deps]
@@ -11,12 +11,12 @@ Lux = "b2108857-7c20-44ae-9111-449ecde12c47"
 Primes = "27ebfcd6-29c5-5fa9-bf4b-fb8fc14df3ae"
 
 [compat]
-ChainRulesCore = "1"
+ChainRulesCore = "1.27.0"
 Enzyme = "0.13.129"
-KernelAbstractions = "0.10"
-LinearAlgebra = "1"
+KernelAbstractions = "0.10.9"
+LinearAlgebra = "1.11.0"
 Lux = "1.31.3"
-NNlib = "0.9"
+NNlib = "0.9.62"
 Primes = "0.5.7"
 Random = "1.11.0"
 julia = "1.11.0"

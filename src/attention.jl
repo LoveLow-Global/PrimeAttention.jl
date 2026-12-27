@@ -8,21 +8,19 @@ CPU arrays use [`sparse_index_kernel!`](@ref), which Enzyme differentiates direc
 arrays, such as `CuArray`s, use KernelAbstractions kernels. A ChainRulesCore `rrule` provides
 gradients on every backend, for example for Zygote.
 """
-function sparse_attention(
-        qkv::AbstractArray{T, 3},
-        heads::Int,
-        indices_list::Vector{Int},
-        window::Int,
-        global_tokens::Int,
-    ) where {T}
+function sparse_attention(qkv, heads, indices_list, window, global_tokens)
     if get_backend(qkv) isa KernelAbstractions.CPU
         return sparse_attention_cpu(qkv, heads, indices_list, window, global_tokens)
     end
-    y, _ = sparse_attention_ka(qkv, heads, indices_list, window, global_tokens)
-    return y
+    return first(sparse_attention_ka(qkv, heads, indices_list, window, global_tokens))
 end
 
-# Run `sparse_index_kernel!` on each head of each sequence
+"""
+    sparse_attention_cpu(qkv, heads, indices_list, window, global_tokens)
+
+[`sparse_attention`](@ref) on the CPU, running [`sparse_index_kernel!`](@ref) on each head of
+each sequence.
+"""
 function sparse_attention_cpu(
         qkv::AbstractArray{T, 3},
         heads,
@@ -58,22 +56,11 @@ function sparse_attention_cpu(
     return out_concat
 end
 
-function ChainRulesCore.rrule(
-        ::typeof(sparse_attention),
-        qkv,
-        heads,
-        indices_list,
-        window,
-        global_tokens,
-    )
+function ChainRulesCore.rrule(::typeof(sparse_attention), qkv, heads, indices_list, window, global_tokens)
     y, cache = sparse_attention_ka(qkv, heads, indices_list, window, global_tokens)
     function sparse_attention_pullback(ȳ)
         dy = unthunk(ȳ)
-        dqkv = if dy isa AbstractZero
-            ZeroTangent()
-        else
-            sparse_attention_ka_backward(dy, cache, heads, window, global_tokens)
-        end
+        dqkv = dy isa AbstractZero ? ZeroTangent() : sparse_attention_ka_backward(dy, cache, heads, window, global_tokens)
         return NoTangent(), dqkv, NoTangent(), NoTangent(), NoTangent(), NoTangent()
     end
     return y, sparse_attention_pullback

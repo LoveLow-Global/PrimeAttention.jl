@@ -41,7 +41,7 @@ function (m::SparseIndexAttention)(x::AbstractArray{T, 3}, ps, st) where {T}
     # Pass x through Wi using its specific parameters and state
     qkv, st_Wi = m.Wi(x, ps.Wi, st.Wi)
 
-    # Attention over each head (see `sparse_attention` for CPU and GPU arrays)
+    # Attention over each head, on the CPU or a GPU
     out_concat = sparse_attention(qkv, m.heads, m.indices_list, m.window, m.global_tokens)
 
     # Pass through Wo and capture updated state
