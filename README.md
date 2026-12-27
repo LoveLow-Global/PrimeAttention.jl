@@ -2,7 +2,7 @@
 
 ![Prime Attention Heatmap](images/prime_attention_heatmap.png)
 
-A sparse, number-theoretic attention mechanism library for [Lux](https://github.com/LuxDL/Lux.jl).
+A sparse, number-theoretic attention mechanism library for [Lux](https://github.com/LuxDL/Lux.jl), running on CPUs and GPUs.
 
 Julia 1.11 required, 1.12 or higher recommended.
 
@@ -62,6 +62,24 @@ model = Chain(
 ps_model, st_model = Lux.setup(rng, model)
 ```
 
+### GPU
+
+On GPU the layers run [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl) kernels. They are only tested on a single NVIDIA GPU (5080) with [CUDA.jl](https://github.com/JuliaGPU/CUDA.jl). Load `CUDA` and `cuDNN` (or `LuxCUDA`) and move the parameters and data with Lux's `gpu_device()`:
+
+```julia
+using Lux, PrimeAttention, Random
+using CUDA, cuDNN
+
+dev = gpu_device()
+layer = PrimeSelfAttention(64; heads=4, global_tokens=2, window=3)
+ps, st = Lux.setup(Random.default_rng(), layer) |> dev
+x = rand(Float32, 64, 1024, 8) |> dev
+
+y, st = layer(x, ps, st)  # y is a CuArray
+```
+
+For gradients on the GPU, use [Zygote.jl](https://github.com/FluxML/Zygote.jl), for example `AutoZygote()` in Lux's training API.
+
 ## Layer
 
 While not linear, this offers a significant speedup over standard $O(N^2)$ attention.
@@ -108,8 +126,22 @@ Where $G$ is the number of global tokens and $W$ is the window size.
 
 - Refactored Kernel: All layers share a universal, in-place `sparse_index_kernel!`. Memory is strictly pre-allocated to guarantee type stability and prevent garbage collection bottlenecks during forward pass.
 
-- Differentiation: Fully compatible with [Enzyme.jl](https://github.com/EnzymeAD/Enzyme.jl) for fast, LLVM-level reverse-mode automatic differentiation. Pass the input as `Duplicated` rather than `Const`: for a `Const` 3-D input, Lux's `Dense` needs runtime activity (`set_runtime_activity`), which then overwrites the input with its gradient. See [`test/runtests.jl`](test/runtests.jl) for an example.
+- GPU Kernels: On GPUs, KernelAbstractions kernels compute the same attention pattern with one thread per token, head and sequence, and a single-pass ("online") softmax. The backward pass has its own kernels, provided as a ChainRulesCore `rrule`. The GPU tests in [`test/cuda`](test/cuda/runtests.jl) check the results and gradients against the CPU implementation; run them with `GROUP=GPU julia --project -e 'using Pkg; Pkg.test()'` (`GROUP=All` runs the CPU tests too).
 
-- Performance: While the asymptotic complexity is reduced mathematically, the current speedup is limited by CPU-bound scalar iteration. Using this on a GPU right now will trigger scalar indexing fallbacks. This implementation serves primarily as a research reference. To compare against standard causal full attention, run `julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'` and then `julia --project=benchmark benchmark/efficiency.jl` from the repository root.
+- Differentiation: Fully compatible with [Enzyme.jl](https://github.com/EnzymeAD/Enzyme.jl) for fast, LLVM-level reverse-mode automatic differentiation. Pass the input as `Duplicated` rather than `Const`: for a `Const` 3-D input, Lux's `Dense` needs runtime activity (`set_runtime_activity`), which then overwrites the input with its gradient. See [`test/runtests.jl`](test/runtests.jl) for an example. Zygote also works, on the CPU and on GPUs, through the `rrule`. Enzyme does not yet differentiate Lux's `Dense` layers on GPUs, so use Zygote there.
 
-- Future Work: The next update aims to rewrite the kernel using [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl) or [CUDA.jl](https://github.com/JuliaGPU/CUDA.jl) to unlock true hardware-level GPU acceleration, followed by empirical performance benchmarks against standard dense attention algorithms.
+- Performance: While the asymptotic complexity is reduced mathematically, the CPU speedup is limited by scalar iteration. On GPUs, the sparse layers need far less memory than standard attention, and Square and Mian-Chowla attention are much faster for long sequences (see the table below). Prime attention keeps many more connections (about $N / \ln N$ per token), so it is only faster than standard attention for long sequences or small heads. To compare against standard causal full attention, run `julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'` and then `julia --project=benchmark benchmark/efficiency.jl` from the repository root; for an NVIDIA GPU, use `benchmark/cuda` and `benchmark/cuda/efficiency.jl [heads]` instead.
+
+- Future Work: Faster GPU backward kernels (the forward kernel already keeps each query in registers for heads of up to 32 dimensions), and testing on AMD, Intel and Apple GPUs, which KernelAbstractions also supports.
+
+Forward pass on an NVIDIA GeForce RTX 5080 (batch 4, 64 embedding dimensions), in milliseconds:
+
+| Tokens | Standard | Prime | Square | Mian-Chowla |
+| :--- | ---: | ---: | ---: | ---: |
+| 4,096 (1 head) | 2.6 | 9.0 | 1.1 | 0.9 |
+| 16,384 (1 head) | 40.0 | 32.3 | 2.5 | 1.8 |
+| 32,768 (1 head) | out of memory | 91.9 | 8.5 | 6.4 |
+| 4,096 (4 heads) | 8.7 | 0.75 | 0.24 | 0.20 |
+| 16,384 (4 heads) | out of memory | 4.5 | 1.0 | 0.75 |
+
+At 16,384 tokens with 1 head, the forward pass of standard attention allocates 13 GB of GPU memory and the sparse layers 144 MB.

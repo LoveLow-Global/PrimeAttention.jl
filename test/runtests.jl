@@ -4,11 +4,15 @@ using Lux
 using Enzyme
 using LinearAlgebra
 using Random
+using ChainRulesCore: rrule
 
 # Dense O(N^2) attention baseline from the benchmark, also used as a reference here
 include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
 
-@testset "PrimeAttention.jl" begin
+const GROUP = get(ENV, "GROUP", "CPU")
+GROUP in ("CPU", "GPU", "All") || error("GROUP must be CPU, GPU or All, not $GROUP")
+
+GROUP in ("CPU", "All") && @testset "PrimeAttention.jl" begin
     rng = Random.default_rng()
     Random.seed!(rng, 0)
 
@@ -112,6 +116,33 @@ include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
         end
     end
 
+    @testset "KernelAbstractions Kernels" begin
+        # On the CPU backend; heads of size 40 are larger than `MAX_REGISTER_HEAD`
+        n = 10
+        for factory in [PrimeSelfAttention, SquareSelfAttention, MianChowlaSelfAttention]
+            S = factory(4; seq_len_max = n).indices_list
+            @testset "$factory, G = $G, W = $W, heads = $heads, d_head = $d_head" for (G, W) in [(0, 0), (2, 3), (3, 7), (12, 2)],
+                    heads in (1, 2),
+                    d_head in (4, 40)
+                qkv = randn(rng, 3 * heads * d_head, n, 2)
+                dy = randn(rng, heads * d_head, n, 2)
+                attention = qkv -> PrimeAttention.sparse_attention_cpu(qkv, heads, S, W, G)
+                y, pullback = rrule(PrimeAttention.sparse_attention, qkv, heads, S, W, G)
+                @test y ≈ attention(qkv)
+                @test pullback(dy)[2] ≈ finite_diff(() -> sum(dy .* attention(qkv)), qkv) rtol = 1.0e-5
+            end
+        end
+
+        @testset "Long Sequence" begin
+            S = PrimeSelfAttention(8; seq_len_max = 600).indices_list
+            qkv = randn(rng, 24, 600, 2)
+            dy = randn(rng, 8, 600, 2)
+            _, pullback = rrule(PrimeAttention.sparse_attention, qkv, 2, S, 3, 3)
+            loss = qkv -> sum(dy .* PrimeAttention.sparse_attention_cpu(qkv, 2, S, 3, 3))
+            @test pullback(dy)[2] ≈ Enzyme.gradient(Enzyme.Reverse, loss, qkv)[1]
+        end
+    end
+
     @testset "Multi-Head" begin
         @test_throws ArgumentError PrimeSelfAttention(dims; heads = 3)
         @test_throws ArgumentError SquareSelfAttention(dims; heads = 0)
@@ -202,5 +233,16 @@ include(joinpath(@__DIR__, "..", "benchmark", "full_attention.jl"))
 
         m_indices = MianChowlaSelfAttention(dims; seq_len_max = 50).indices_list
         @test m_indices == [1, 2, 4, 8, 13, 21, 31, 45]
+    end
+end
+
+if GROUP in ("GPU", "All")
+    # `test/cuda` has its own environment, so clear the load path that `Pkg.test` sets
+    withenv("JULIA_LOAD_PATH" => nothing) do
+        julia = `$(Base.julia_cmd()) --project=$(joinpath(@__DIR__, "cuda"))`
+        run(`$julia -e "using Pkg; Pkg.instantiate()"`)
+        @testset "GPU" begin
+            @test success(run(ignorestatus(`$julia $(joinpath(@__DIR__, "cuda", "runtests.jl"))`)))
+        end
     end
 end
